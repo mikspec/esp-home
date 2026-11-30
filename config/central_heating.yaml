@@ -31,10 +31,39 @@ logger:
 api:
   encryption:
     key: !secret api_encryption_key
+  actions:
+    - action: home_assistant_heartbeat
+      then:
+        - lambda: |-
+            id(ha_heartbeat_received) = true;
+            id(last_ha_heartbeat_ms) = millis();
 
 ota:
   - platform: esphome
     encryption:
+
+globals:
+  - id: ha_heartbeat_received
+    type: bool
+    restore_value: no
+    initial_value: "false"
+  - id: last_ha_heartbeat_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: "0"
+
+interval:
+  - interval: 5s
+    then:
+      - if:
+          condition:
+            lambda: |-
+              return id(ha_heartbeat_received) &&
+                     (millis() - id(last_ha_heartbeat_ms)) >= 595000UL;
+          then:
+            - switch.turn_off: central_heating_relay
+            - lambda: |-
+                id(ha_heartbeat_received) = false;
 
 esp32_ble_tracker:
 
@@ -43,8 +72,26 @@ bluetooth_proxy:
 
 switch:
   - platform: gpio
-    id: central_heating_relay
-    name: "Central Heating Relay"
+    id: central_heating_gpio
+    internal: true
     pin:
       number: GPIO16
     restore_mode: ALWAYS_OFF
+  - platform: template
+    id: central_heating_relay
+    name: "Central Heating Relay"
+    lambda: return id(central_heating_gpio).state;
+    turn_on_action:
+      - if:
+          condition:
+            lambda: |-
+              return id(ha_heartbeat_received) &&
+                     (millis() - id(last_ha_heartbeat_ms)) < 600000UL;
+          then:
+            - switch.turn_on: central_heating_gpio
+          else:
+            - logger.log:
+                level: WARN
+                format: "Ignoring relay ON request: Home Assistant heartbeat is not current"
+    turn_off_action:
+      - switch.turn_off: central_heating_gpio
